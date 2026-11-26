@@ -5,7 +5,7 @@
 #include "cerv/supervisor.h"
 #include "router.h"
 
-typedef struct {
+typedef struct Cerv {
   CervRouter*          router;
   int                  port;
   int                  workers;
@@ -15,6 +15,7 @@ typedef struct {
   CervSharedRegion    *s_region;
   Chan                 response_pipe;
   Chan                 sig_pipe;
+  CervJobEntry         pending_jobs[CERV_DEF_MAX_PENDING_JOBS];
 } Cerv;
 
 typedef void (*CervBootstrapFn)(Cerv* s);

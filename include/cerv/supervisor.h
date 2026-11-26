@@ -16,6 +16,8 @@
 #define CERV_FIBER_ST__IO_WAIT  2
 #define CERV_FIBER_ST__DONE     3
 
+typedef struct Cerv Cerv;
+
 typedef struct {
   int      slot_index;
   int      is_resume;
@@ -41,6 +43,7 @@ typedef struct {
 typedef struct {
   int      worker_index;
   int      alive;
+  int      missed_heartbeat_count;
   pid_t    worker_pid;
   uint64_t last_heartbeat_ms;
   Chan     work_queue;
@@ -63,7 +66,7 @@ typedef struct {
   char       stack[CERV_DEF_FIBER_STACK_SIZE];
   int        wait_fd;
   int        state;
-  uint64_t   job_id;
+  uint64_t   slot_index;
   ucontext_t ctx;
 } CervFiberCheckpoint;
 
@@ -78,4 +81,5 @@ typedef struct {
   void                *base;
 } CervSharedRegion;
 
+void supervisor_process_heartbeat(Cerv *s, int worker_index);
 #endif // !SUPERVISOR_H

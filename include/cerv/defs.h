@@ -17,9 +17,10 @@
 #define CERV_DEF_ARENA_SLOT_SIZE           262144  // default: 256KB per job
 #define CERV_DEF_FIBER_STACK_SIZE          65536   // default: 64KB per fiber
 #define CERV_DEF_MAX_FIBERS_PER_WORKER     64      // default: 64
-#define CERV_DEF_JOB_QUARANTINE_THRESHOLD  3       // default: 3 retries before 503
-#define CERV_DEF_HEARTBEAT_TIMEOUT_MS      5000    // default: 5000ms before marking worker dead
+#define CERV_DEF_JOB_MAX_RETRIES           4       // default: 4 retries before 503
+#define CERV_DEF_WORKER_QUARANTINE_MISSES  4       // default: 4 heartbeat misses before worker gets quarantined
+#define CERV_DEF_HEARTBEAT_TIMEOUT_MS      5000    // default: 5000ms
 #define CERV_DEF_DRAIN_TIMEOUT_MS          30000   // default: 30000ms graceful shutdown wait
-#define CERV_DEF_MAX_PENDING_JOBS          (CERV_DEF_MAX_WORKERS * CERV_MAX_FIBERS_PER_WORKER)
+#define CERV_DEF_MAX_PENDING_JOBS          (CERV_DEF_MAX_WORKERS * CERV_DEF_MAX_FIBERS_PER_WORKER)
 
 #endif // !_DEFS_H
