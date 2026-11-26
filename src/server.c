@@ -21,6 +21,7 @@
 #include <sys/mman.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #define EXITONERROR(msg, result, socket_d)                                     \
@@ -40,7 +41,11 @@ typedef struct {
   int worker_index;
 } CervWorkerCtx;
 
-
+static uint64_t now() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 // statics
 static int sig_pipe_w_fd = -1;
 
@@ -83,7 +88,7 @@ static CervSharedRegion *supervisor_shm_alloc(int n_workers) {
   r->worker_status = (CervWorkerStatus *)cursor;
   cursor += n_workers * sizeof(CervWorkerStatus);
 
-  // set free slots bitset
+  // set free slots
   r->free_list = cursor;
   cursor += n_slots;
 
@@ -162,6 +167,109 @@ static int get_max_heartbeat_fd(Cerv *s) {
 
 static void supervisor_sigchld_handler(int sig) {
   write(sig_pipe_w_fd, &(uint8_t){1}, 1);
+}
+
+static uint64_t get_free_slot_idx(CervSharedRegion *shm) {
+  for (int i = 0; i < shm->n_slots; i++) {
+    if (shm->free_list[i] == 0) {
+      return i;
+    }
+  }
+
+  return -1;
+}
+
+static void supervisor_accept_and_enqueue(Cerv *s, int socket_d) {
+  int clfd;
+  if ((clfd = accept(socket_d, NULL, NULL)) < 0) {
+    fprintf(stderr, "could not accept request: %d", errno);
+    return;
+  }
+
+  // 1. search for first free slot
+  uint64_t slot_idx;
+  if ((slot_idx = get_free_slot_idx(s->s_region)) == (uint64_t)-1) {
+    close(clfd);
+    return;
+  }
+
+  // 2. claim it
+  s->s_region->free_list[slot_idx] = (uint8_t){1};
+
+  // 3. recv loop bytes into shm region
+  uint8_t *slot =
+      s->s_region->arena_slots + slot_idx * CERV_DEF_ARENA_SLOT_SIZE;
+
+  int n_bytes;
+  int done = 0;
+  size_t buf_s = 0;
+  size_t remaining = CERV_DEF_READ_CHUNK;
+  do {
+    n_bytes = recv(clfd, slot + buf_s, remaining, 0);
+    if (n_bytes < 1) {
+      if (n_bytes == -1 && errno == EINTR)
+        continue;
+      s->s_region->free_list[slot_idx] = 0;
+      close(clfd);
+      return;
+    }
+    buf_s += n_bytes;
+    check_done((char *)slot, buf_s, &done);
+
+    if (done || buf_s >= CERV_DEF_ARENA_SLOT_SIZE)
+      break;
+
+    remaining = CERV_DEF_READ_CHUNK < CERV_DEF_ARENA_SLOT_SIZE - buf_s
+                    ? CERV_DEF_READ_CHUNK
+                    : CERV_DEF_ARENA_SLOT_SIZE - buf_s;
+  } while (n_bytes > 0);
+
+  // 4. pick a worker
+  // TODO: work on better heuristics
+  CervWorkerEntry *worker = &s->internal_workers[0];
+
+  // 5. send job packet into worker work_queue
+  CervJobPacket packet = {
+      .is_resume = 0, .len = buf_s, .job_id = 0, .slot_index = slot_idx};
+
+  CervJobEntry job_entry = {.slot_index = slot_idx,
+                            .job_id = 0,
+                            .retry_count = 0,
+                            .clfd = clfd,
+                            .active = 1,
+                            .worker_pid = worker->worker_pid};
+  s->pending_jobs[slot_idx] = job_entry;
+
+  chan_send(worker->work_queue, &packet, sizeof(packet));
+
+  // Arena *arena = arena_new(CERV_DEF_ARENA_DEFAULT_SIZE);
+  // Allocator a = arena_allocator(arena);
+  //
+  // CervRequest *req = parse_req(slot, buf_s, a);
+  // if (req == NULL) {
+  //   fprintf(stderr, "malformed request\n");
+  //   free(slot);
+  //   close(clfd);
+  //   return;
+  // }
+  //
+  // CervResponse *res = cerv_response_new(a);
+  //
+  // CervHandler *handler = cerv_router_match(s->router, req->method,
+  //     req->path); if (handler != NULL) {
+  //   handler->handle(handler, req, res);
+  // } else {
+  //   cerv_response_set_status(res, 404);
+  //   cerv_response_set_body(res, "");
+  // }
+  //
+  // char *outbuf = cerv_response_serialize(res);
+  // int len = strlen(outbuf);
+  //
+  // send(clfd, outbuf, len, 0);
+  //
+  // free(reqbuf);
+  // arena_destroy(arena);
 }
 
 /*
@@ -259,14 +367,17 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
   }
 
   // 2. allocate shared memory
-  supervisor_shm_alloc(s->workers);
+  s->s_region = supervisor_shm_alloc(s->workers);
 
   // 3. call bootstrap hook
   bootstrap(s);
 
   // 4. fork cerv-space workers
+  uint64_t now_ms = now();
   for (int i = 0; i < s->workers; i++) {
-    supervisor_fork_cerv_worker(s, i);
+    if (supervisor_fork_cerv_worker(s, i) == CERV_DEF_RET_OK) {
+      s->internal_workers[i].last_heartbeat_ms = now_ms;
+    }
   }
 
   // 5. Create the response channel
@@ -301,7 +412,9 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
 
     // get MAX nfds bit
     int max_hearbeats = get_max_heartbeat_fd(s);
-    int nfds = get_max_fd(&socket_d, &s->response_pipe.r_fd, &s->sig_pipe.r_fd, &max_hearbeats, NULL) + 1;
+    int nfds = get_max_fd(&socket_d, &s->response_pipe.r_fd, &s->sig_pipe.r_fd,
+                          &max_hearbeats, NULL) +
+               1;
 
     // select
     struct timeval timeout = {.tv_sec = 2};
@@ -314,8 +427,15 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
         // teardown
         break;
       }
-    } if (n == 0) {
-      // TODO: check heartbeat staleness here
+    } else if (n == 0) {
+      // check for heartbeat staleness
+      uint64_t now_ms = now();
+      for (int i = 0; i < s->workers; i++) {
+        CervWorkerEntry *w = &s->internal_workers[i];
+        if (now_ms - w->last_heartbeat_ms >= CERV_DEF_HEARTBEAT_TIMEOUT_MS) {
+          w->missed_heartbeat_count++;
+        }
+      }
     } else {
       // 7.1 check readable socket_d
       if (FD_ISSET(socket_d, &rfds)) {
@@ -326,58 +446,6 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
         // TODO: call supervisor_reap_and_recover()
       }
     }
-  }
-
-  // TODO: move this to worker main function and adapt
-  while (1) {
-    int clfd;
-    if ((clfd = accept(socket_d, NULL, NULL)) < 0) {
-      fprintf(stderr, "could not accept request: %d", errno);
-    }
-
-    int n_bytes;
-    char *reqbuf = calloc(1, CERV_DEF_READ_CHUNK);
-    int done = 0;
-    size_t buf_s = 0;
-    while ((n_bytes = recv(clfd, reqbuf + buf_s, CERV_DEF_READ_CHUNK, 0)) > 0) {
-      buf_s += n_bytes;
-      check_done(reqbuf, buf_s, &done);
-
-      if (done)
-        break;
-
-      reqbuf = realloc(reqbuf, buf_s + CERV_DEF_READ_CHUNK);
-    }
-
-    Arena *arena = arena_new(CERV_DEF_ARENA_DEFAULT_SIZE);
-    Allocator a = arena_allocator(arena);
-
-    CervRequest *req = parse_req(reqbuf, buf_s, a);
-    if (req == NULL) {
-      fprintf(stderr, "malformed request\n");
-      free(reqbuf);
-      close(clfd);
-      continue;
-    }
-
-    CervResponse *res = cerv_response_new(a);
-
-    CervHandler *handler = cerv_router_match(s->router, req->method, req->path);
-    if (handler != NULL) {
-      handler->handle(handler, req, res);
-    } else {
-      cerv_response_set_status(res, 404);
-      cerv_response_set_body(res, "");
-    }
-
-    char *outbuf = cerv_response_serialize(res);
-    int len = strlen(outbuf);
-
-    send(clfd, outbuf, len, 0);
-
-    free(reqbuf);
-    arena_destroy(arena);
-    close(clfd);
   }
 
   freeaddrinfo(result);
