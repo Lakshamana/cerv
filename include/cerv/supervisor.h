@@ -44,6 +44,7 @@ typedef struct {
   int      worker_index;
   int      alive;
   int      missed_heartbeat_count;
+  int      active_jobs;
   pid_t    worker_pid;
   uint64_t last_heartbeat_ms;
   Chan     work_queue;

@@ -124,6 +124,7 @@ static int supervisor_fork_cerv_worker(Cerv *s, int worker_index) {
   entry->heartbeat = heartbeat;
   entry->last_heartbeat_ms = 0;
   entry->alive = 1;
+  entry->active_jobs = 0;
 
   Process spawned = spawn(
       &(CervWorkerCtx){.s = s, .worker_index = worker_index}, cerv_worker_cb);
@@ -179,6 +180,25 @@ static uint64_t get_free_slot_idx(CervSharedRegion *shm) {
   return -1;
 }
 
+static CervWorkerEntry *supervisor_pick_worker(Cerv *s) {
+  CervWorkerEntry *best = NULL;
+  for (int i = 0; i < s->workers; i++) {
+    CervWorkerEntry *w = &s->internal_workers[i];
+
+    // filter out dead or quarantined workers
+    if (!w->alive ||
+        w->missed_heartbeat_count >= CERV_DEF_WORKER_QUARANTINE_MISSES) {
+      continue;
+    }
+
+    if (best == NULL || w->active_jobs < best->active_jobs) {
+      best = w;
+    }
+  }
+
+  return best;
+}
+
 static void supervisor_accept_and_enqueue(Cerv *s, int socket_d) {
   int clfd;
   if ((clfd = accept(socket_d, NULL, NULL)) < 0) {
@@ -225,8 +245,12 @@ static void supervisor_accept_and_enqueue(Cerv *s, int socket_d) {
   } while (n_bytes > 0);
 
   // 4. pick a worker
-  // TODO: work on better heuristics
-  CervWorkerEntry *worker = &s->internal_workers[0];
+  CervWorkerEntry *worker = NULL;
+  if ((worker = supervisor_pick_worker(s)) == NULL) {
+    s->s_region->free_list[slot_idx] = 0;
+    close(clfd);
+    return;
+  }
 
   // 5. send job packet into worker work_queue
   CervJobPacket packet = {
@@ -240,7 +264,9 @@ static void supervisor_accept_and_enqueue(Cerv *s, int socket_d) {
                             .worker_pid = worker->worker_pid};
   s->pending_jobs[slot_idx] = job_entry;
 
+  // 6. send work to worker queue channel
   chan_send(worker->work_queue, &packet, sizeof(packet));
+  worker->active_jobs++;
 
   // Arena *arena = arena_new(CERV_DEF_ARENA_DEFAULT_SIZE);
   // Allocator a = arena_allocator(arena);
