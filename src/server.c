@@ -1,10 +1,7 @@
-#include "cerv/arena.h"
 #include "cerv/cerv.h"
 #include "cerv/defs.h"
-#include "cerv/handler.h"
 #include "cerv/process.h"
 #include "cerv/request.h"
-#include "cerv/response.h"
 #include "cerv/router.h"
 #include "cerv/supervisor.h"
 #include <asm-generic/errno-base.h>
@@ -134,6 +131,13 @@ static int supervisor_fork_cerv_worker(Cerv *s, int worker_index) {
     return CERV_DEF_RET_ERROR;
   }
 
+  // supervisor doesn't read work queue (it writes to it)
+  close(entry->work_queue.r_fd);
+  entry->work_queue.r_fd = -1;
+
+  // supervisor doesn't write heartbeat (it reads to it)
+  close(entry->heartbeat.w_fd);
+  entry->heartbeat.w_fd = -1;
   entry->worker_pid = spawned.pid;
 
   return CERV_DEF_RET_OK;
@@ -408,7 +412,6 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
 
   // 5. Create the response channel
   s->response_pipe = chan_open();
-  CervResponsePacket response_packet = {0};
   if (!is_chan_ok(s->response_pipe)) {
     EXITONERROR("error opening response chan, err: %d\n", result, socket_d);
   }
@@ -419,6 +422,7 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
   if (!is_chan_ok(s->sig_pipe)) {
     EXITONERROR("error opening sig_pipe chan, err: %d\n", result, socket_d);
   }
+  sig_pipe_w_fd = s->sig_pipe.w_fd;
 
   act.sa_restorer = NULL;
   act.sa_handler = supervisor_sigchld_handler;
@@ -465,7 +469,7 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
     } else {
       // 7.1 check readable socket_d
       if (FD_ISSET(socket_d, &rfds)) {
-        // TODO: call supervisor_accept_and_enqueue()
+        supervisor_accept_and_enqueue(s, socket_d);
       }
 
       if (FD_ISSET(s->sig_pipe.r_fd, &rfds)) {
