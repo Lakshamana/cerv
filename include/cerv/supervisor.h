@@ -36,6 +36,7 @@ typedef struct {
   int      slot_index;
   int      retry_count;
   int      active;
+  size_t   len;
   pid_t    worker_pid;
   uint64_t job_id;
 } CervJobEntry;
