@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 Chan chan_open() {
   int pipedes[2];
@@ -49,4 +50,8 @@ int chan_try_recv(Chan c, void *buf, size_t len) {
 void chan_close(Chan c) {
   close(c.r_fd);
   close(c.w_fd);
+}
+
+void chan_set_noblock(Chan c) {
+  fcntl(c.r_fd, F_SETFL, O_NONBLOCK);
 }

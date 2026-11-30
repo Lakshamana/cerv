@@ -18,6 +18,7 @@
 #include <sys/mman.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -138,6 +139,7 @@ static int supervisor_fork_cerv_worker(Cerv *s, int worker_index) {
   // supervisor doesn't write heartbeat (it reads to it)
   close(entry->heartbeat.w_fd);
   entry->heartbeat.w_fd = -1;
+
   entry->worker_pid = spawned.pid;
 
   return CERV_DEF_RET_OK;
@@ -265,6 +267,7 @@ static void supervisor_accept_and_enqueue(Cerv *s, int socket_d) {
                             .retry_count = 0,
                             .clfd = clfd,
                             .active = 1,
+                            .len = buf_s,
                             .worker_pid = worker->worker_pid};
   s->pending_jobs[slot_idx] = job_entry;
 
@@ -300,6 +303,92 @@ static void supervisor_accept_and_enqueue(Cerv *s, int socket_d) {
   //
   // free(reqbuf);
   // arena_destroy(arena);
+}
+
+static CervWorkerEntry* get_worker_by_pid(Cerv* s, int pid) {
+  for (int i = 0; i < s->workers; i++) {
+    CervWorkerEntry* w = &s->internal_workers[i];
+    if (w->worker_pid == pid) {
+      return w;
+    }
+  }
+
+  return NULL;
+}
+
+static void reject_job(Cerv* s, CervJobEntry* job) {
+  close(job->clfd);
+  job->active = 0;
+
+  // free slot
+  s->s_region->free_list[job->slot_index] = 0;
+}
+
+static void requeue_job(Cerv* s, CervJobEntry* job) {
+  uint64_t slot_idx;
+  if ((slot_idx = get_free_slot_idx(s->s_region)) == (uint64_t)-1) {
+    close(job->clfd);
+    job->active = 0;
+    return;
+  }
+
+  s->s_region->free_list[slot_idx] = (uint8_t){1};
+
+  CervWorkerEntry *worker = NULL;
+  if ((worker = supervisor_pick_worker(s)) == NULL) {
+    reject_job(s, job);
+    return;
+  }
+
+  CervJobPacket packet = {
+      .is_resume = 1, .len = job->len, .job_id = 0, .slot_index = slot_idx};
+
+  chan_send(worker->work_queue, &packet, sizeof(packet));
+
+  // update job descriptors
+  job->retry_count++;
+  job->worker_pid = worker->worker_pid;
+
+  // update worker active_jobs
+  // it should be a "veteran" worker, i.e.,
+  // a worker that was already in the pool, rather than the new one
+  worker->active_jobs++;
+}
+
+static void supervisor_reap_and_recover(Cerv* s) {
+  int res;
+  // EAGAIN = EWOULDBLOCK for most unix based systems
+  // drain the pipe first
+  while ((res = read(s->sig_pipe.r_fd, &(uint8_t){1}, 1)) > 0 && errno == EAGAIN) {}
+
+  // iterate through all dead workers and decide whether rejecting the request or retrying request job
+  pid_t dead_pid;
+  while ((dead_pid = waitpid(-1, NULL, WNOHANG)) > 0) {
+    // find worker
+    CervWorkerEntry* we;
+    if ((we = get_worker_by_pid(s, dead_pid)) == NULL) {
+      continue;
+    }
+
+    // reap
+    we->alive = 0;
+    close(we->work_queue.w_fd);
+    close(we->heartbeat.r_fd);
+    we->work_queue.w_fd = -1;
+    we->heartbeat.r_fd = -1;
+
+    // recover
+    for (int i = 0; i < CERV_DEF_MAX_PENDING_JOBS; i++) {
+      CervJobEntry* j = &s->pending_jobs[i];
+      if (j->active == 1 && j->worker_pid == dead_pid) {
+        if (j->retry_count >= CERV_DEF_JOB_MAX_RETRIES) {
+          reject_job(s, j);
+        } else {
+          requeue_job(s, j);
+        }
+      }
+    }
+  }
 }
 
 /*
@@ -419,6 +508,7 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
   // 6. setup self-pipe SIGCHLD
   struct sigaction act;
   s->sig_pipe = chan_open();
+  chan_set_noblock(s->sig_pipe);
   if (!is_chan_ok(s->sig_pipe)) {
     EXITONERROR("error opening sig_pipe chan, err: %d\n", result, socket_d);
   }
@@ -472,8 +562,13 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
         supervisor_accept_and_enqueue(s, socket_d);
       }
 
+      // 7.2 check dead workers
       if (FD_ISSET(s->sig_pipe.r_fd, &rfds)) {
-        // TODO: call supervisor_reap_and_recover()
+        supervisor_reap_and_recover(s);
+      }
+
+      if (FD_ISSET(s->response_pipe.r_fd, &rfds)) {
+        // TODO: response branch
       }
     }
   }
