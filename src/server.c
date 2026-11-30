@@ -274,35 +274,6 @@ static void supervisor_accept_and_enqueue(Cerv *s, int socket_d) {
   // 6. send work to worker queue channel
   chan_send(worker->work_queue, &packet, sizeof(packet));
   worker->active_jobs++;
-
-  // Arena *arena = arena_new(CERV_DEF_ARENA_DEFAULT_SIZE);
-  // Allocator a = arena_allocator(arena);
-  //
-  // CervRequest *req = parse_req(slot, buf_s, a);
-  // if (req == NULL) {
-  //   fprintf(stderr, "malformed request\n");
-  //   free(slot);
-  //   close(clfd);
-  //   return;
-  // }
-  //
-  // CervResponse *res = cerv_response_new(a);
-  //
-  // CervHandler *handler = cerv_router_match(s->router, req->method,
-  //     req->path); if (handler != NULL) {
-  //   handler->handle(handler, req, res);
-  // } else {
-  //   cerv_response_set_status(res, 404);
-  //   cerv_response_set_body(res, "");
-  // }
-  //
-  // char *outbuf = cerv_response_serialize(res);
-  // int len = strlen(outbuf);
-  //
-  // send(clfd, outbuf, len, 0);
-  //
-  // free(reqbuf);
-  // arena_destroy(arena);
 }
 
 static CervWorkerEntry* get_worker_by_pid(Cerv* s, int pid) {
