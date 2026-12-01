@@ -57,7 +57,6 @@ void cerv_worker_main(Cerv *s, int worker_index) {
     CervResponsePacket r = {.job_id=job->job_id, .len=len, .slot_index=job->slot_index};
     chan_send(s->response_pipe, &r, sizeof(r));
 
-    we->active_jobs--;
     arena_destroy(arena);
   }
 }

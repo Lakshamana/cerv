@@ -362,6 +362,32 @@ static void supervisor_reap_and_recover(Cerv* s) {
   }
 }
 
+static void dispatch_response(Cerv* s) {
+  // retrieve packet
+  CervResponsePacket packet = {0};
+  int recvd = chan_recv(s->response_pipe, &packet, sizeof(packet));
+  if (recvd < 1) {
+    return;
+  }
+
+  // read response bytes from slot
+  char* p_bytes = (char*)s->s_region->arena_slots + packet.slot_index * CERV_DEF_ARENA_SLOT_SIZE;
+
+  CervJobEntry* job = &s->pending_jobs[packet.slot_index];
+  send(job->clfd, p_bytes, packet.len, 0);
+
+  // decrement worker active jobs count
+  // this will be done to avoid CoW that could happen
+  // if we did the same on each worker - this is our source of truth
+  CervWorkerEntry* we = get_worker_by_pid(s, job->worker_pid);
+  we->active_jobs--;
+
+  // job cleanup
+  close(job->clfd);
+  s->s_region->free_list[packet.slot_index] = 1;
+  *job = (CervJobEntry){0};
+}
+
 /*
  * Pre-fork supervisor. This will fork() `s->workers` worth stateless to process
 incoming requests.
@@ -539,11 +565,13 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
       }
 
       if (FD_ISSET(s->response_pipe.r_fd, &rfds)) {
-        // TODO: response branch
+        // worker has responded, dispatch
+        dispatch_response(s);
       }
     }
   }
 
+  // TODO: implement teardown flow
   freeaddrinfo(result);
   close(socket_d);
 
