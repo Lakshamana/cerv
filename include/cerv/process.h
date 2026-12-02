@@ -4,7 +4,7 @@
 #include "cerv/supervisor.h"
 #include <unistd.h>
 
-typedef void (*SuperviseFn)(void *ctx, Chan *ready, int stop_fd);
+typedef void (*SuperviseFn)(void *ctx, Chan ready, Chan stop);
 typedef void (*SpawnFn)(void *ctx);
 
 typedef struct {

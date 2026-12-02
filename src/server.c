@@ -4,6 +4,7 @@
 #include "cerv/request.h"
 #include "cerv/router.h"
 #include "cerv/supervisor.h"
+#include "cerv/worker.h"
 #include <asm-generic/errno-base.h>
 #include <bits/types/struct_timeval.h>
 #include <errno.h>
@@ -38,6 +39,12 @@ typedef struct {
   Cerv *s;
   int worker_index;
 } CervWorkerCtx;
+
+typedef struct {
+  Cerv *s;
+  int worker_index;
+  CervUserWorkerVtable vtable;
+} UserWorkerCtx;
 
 static uint64_t now() {
   struct timespec ts;
@@ -103,7 +110,7 @@ static void supervisor_shm_free(CervSharedRegion *region) {
   munmap(region, region->total_size);
 }
 
-static int supervisor_fork_cerv_worker(Cerv *s, int worker_index) {
+static int fork_cerv_worker(Cerv *s, int worker_index) {
   CervWorkerEntry *entry = &s->internal_workers[worker_index];
   entry->worker_index = worker_index;
 
@@ -129,6 +136,7 @@ static int supervisor_fork_cerv_worker(Cerv *s, int worker_index) {
   if (!is_process_ok(&spawned)) {
     chan_close(heartbeat);
     chan_close(queue);
+    entry->alive = 0;
     return CERV_DEF_RET_ERROR;
   }
 
@@ -276,9 +284,9 @@ static void supervisor_accept_and_enqueue(Cerv *s, int socket_d) {
   worker->active_jobs++;
 }
 
-static CervWorkerEntry* get_worker_by_pid(Cerv* s, int pid) {
+static CervWorkerEntry *get_worker_by_pid(Cerv *s, int pid) {
   for (int i = 0; i < s->workers; i++) {
-    CervWorkerEntry* w = &s->internal_workers[i];
+    CervWorkerEntry *w = &s->internal_workers[i];
     if (w->worker_pid == pid) {
       return w;
     }
@@ -287,7 +295,7 @@ static CervWorkerEntry* get_worker_by_pid(Cerv* s, int pid) {
   return NULL;
 }
 
-static void reject_job(Cerv* s, CervJobEntry* job) {
+static void reject_job(Cerv *s, CervJobEntry *job) {
   close(job->clfd);
   job->active = 0;
 
@@ -295,7 +303,7 @@ static void reject_job(Cerv* s, CervJobEntry* job) {
   s->s_region->free_list[job->slot_index] = 0;
 }
 
-static void requeue_job(Cerv* s, CervJobEntry* job) {
+static void requeue_job(Cerv *s, CervJobEntry *job) {
   uint64_t slot_idx;
   if ((slot_idx = get_free_slot_idx(s->s_region)) == (uint64_t)-1) {
     close(job->clfd);
@@ -326,17 +334,20 @@ static void requeue_job(Cerv* s, CervJobEntry* job) {
   worker->active_jobs++;
 }
 
-static void supervisor_reap_and_recover(Cerv* s) {
+static void supervisor_reap_and_recover(Cerv *s) {
   int res;
   // EAGAIN = EWOULDBLOCK for most unix based systems
   // drain the pipe first
-  while ((res = read(s->sig_pipe.r_fd, &(uint8_t){1}, 1)) > 0 && errno == EAGAIN) {}
+  while ((res = read(s->sig_pipe.r_fd, &(uint8_t){1}, 1)) > 0 &&
+         errno == EAGAIN) {
+  }
 
-  // iterate through all dead workers and decide whether rejecting the request or retrying request job
+  // iterate through all dead workers and decide whether rejecting the request
+  // or retrying request job
   pid_t dead_pid;
   while ((dead_pid = waitpid(-1, NULL, WNOHANG)) > 0) {
     // find worker
-    CervWorkerEntry* we;
+    CervWorkerEntry *we;
     if ((we = get_worker_by_pid(s, dead_pid)) == NULL) {
       continue;
     }
@@ -350,7 +361,7 @@ static void supervisor_reap_and_recover(Cerv* s) {
 
     // recover
     for (int i = 0; i < CERV_DEF_MAX_PENDING_JOBS; i++) {
-      CervJobEntry* j = &s->pending_jobs[i];
+      CervJobEntry *j = &s->pending_jobs[i];
       if (j->active == 1 && j->worker_pid == dead_pid) {
         if (j->retry_count >= CERV_DEF_JOB_MAX_RETRIES) {
           reject_job(s, j);
@@ -362,7 +373,7 @@ static void supervisor_reap_and_recover(Cerv* s) {
   }
 }
 
-static void dispatch_response(Cerv* s) {
+static void dispatch_response(Cerv *s) {
   // retrieve packet
   CervResponsePacket packet = {0};
   int recvd = chan_recv(s->response_pipe, &packet, sizeof(packet));
@@ -371,15 +382,16 @@ static void dispatch_response(Cerv* s) {
   }
 
   // read response bytes from slot
-  char* p_bytes = (char*)s->s_region->arena_slots + packet.slot_index * CERV_DEF_ARENA_SLOT_SIZE;
+  char *p_bytes = (char *)s->s_region->arena_slots +
+                  packet.slot_index * CERV_DEF_ARENA_SLOT_SIZE;
 
-  CervJobEntry* job = &s->pending_jobs[packet.slot_index];
+  CervJobEntry *job = &s->pending_jobs[packet.slot_index];
   send(job->clfd, p_bytes, packet.len, 0);
 
   // decrement worker active jobs count
   // this will be done to avoid CoW that could happen
   // if we did the same on each worker - this is our source of truth
-  CervWorkerEntry* we = get_worker_by_pid(s, job->worker_pid);
+  CervWorkerEntry *we = get_worker_by_pid(s, job->worker_pid);
   we->active_jobs--;
 
   // job cleanup
@@ -395,10 +407,10 @@ incoming requests.
  * The bootstrap flow consists of a few steps:
  * 1. socket setup flow (getaddrinfo, socket, bind, listen)
  * 2. shared memory allocation: this creates a shared memory region, where all
-the forked workers
- * share the same physical pages as the parent supervisor process
+      the forked workers share the same physical pages as the parent supervisor
+process
  * 3. Call user-defined bootstrap function: at this point no workers where
-forked yet,
+      forked yet,
  * so use this as a hook to define file descriptors to whatever external data
  * source you need. For example, you may define a struct to be passed via
 s->deps (void*):
@@ -413,10 +425,10 @@ s->deps (void*):
        CervHandler vtable;
    } UsersHandler;
 
-   void users_handle(void *self, CervRequest *req, CervResponse *res, void
-*deps) { MyDeps *d = deps;
+   void users_handle(void* self, CervRequest* req, CervResponse* res, void*
+deps) { MyDeps* d = (MyDeps*)deps;
 
-       DBResult *r = DBexec(d->db, "SELECT count(*) FROM users");
+       DBResult* r = DBexec(d->db, "SELECT count(*) FROM users");
        // ... build response from r ...
        DBclear(r);
 
@@ -491,7 +503,7 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
   // 4. fork cerv-space workers
   uint64_t now_ms = now();
   for (int i = 0; i < s->workers; i++) {
-    if (supervisor_fork_cerv_worker(s, i) == CERV_DEF_RET_OK) {
+    if (fork_cerv_worker(s, i) == CERV_DEF_RET_OK) {
       s->internal_workers[i].last_heartbeat_ms = now_ms;
     }
   }
@@ -575,5 +587,60 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
   freeaddrinfo(result);
   close(socket_d);
 
+  return CERV_DEF_RET_OK;
+}
+
+///
+/// User-space worker implementation
+///
+
+// this is the wrapper for user-space worker callback, here we handle user-space
+// specific lifecycle hooks, this will run under user-space workers process
+static void user_worker_cb(void *c, Chan ready, Chan stop) {
+  UserWorkerCtx *ctx = (UserWorkerCtx *)c;
+
+  // call init hook
+  ctx->vtable.init();
+
+  // send 1 byte for ready channel
+  if ((chan_send(ready, &(uint8_t){1}, 1)) == 0) {
+    // ready byte never sent
+    _exit(1);
+    return;
+  }
+
+  // call run hook - pass stop_r_fd so users know when calling return
+  ctx->vtable.run(stop.r_fd);
+
+  // call teardown hook
+  ctx->vtable.teardown();
+
+  _exit(0);
+}
+
+static int fork_user_worker(Cerv *s, int index, CervUserWorkerVtable vtable) {
+  CervUserWorkerEntry *entry = &s->user_workers[index];
+
+  Process p = supervise(
+      &(UserWorkerCtx){.s = s, .worker_index = index, .vtable = vtable},
+      user_worker_cb);
+  if (!is_process_ok(&p)) {
+    return CERV_DEF_RET_ERROR;
+  }
+
+  entry->alive = 1;
+  entry->pid = p.pid;
+  entry->vtable = vtable;
+  entry->stop_w_fd = p.stop_w_fd;
+
+  return CERV_DEF_RET_OK;
+}
+
+int cerv_supervise(Cerv *s, CervWorkerConfig cfg) {
+  for (int i = 0; i < cfg.count; i++) {
+    if (fork_user_worker(s, i, cfg.vtable) == CERV_DEF_RET_ERROR) {
+      return CERV_DEF_RET_ERROR;
+    }
+  }
   return CERV_DEF_RET_OK;
 }

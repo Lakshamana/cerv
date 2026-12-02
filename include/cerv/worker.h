@@ -5,14 +5,14 @@
 #include <unistd.h>
 
 typedef struct {
-  void (*init)    (void* self);
-  void (*run)     (void* self);
-  void (*teardown)(void* self);
-} CervWorkerVtable;
+  void (*init)    ();
+  void (*run)     (int stop_r_fd);
+  void (*teardown)();
+} CervUserWorkerVtable;
 
 typedef struct {
-  void *self;
-  int   count;
+  int                  count;
+  CervUserWorkerVtable vtable;
 } CervWorkerConfig;
 
 typedef struct {

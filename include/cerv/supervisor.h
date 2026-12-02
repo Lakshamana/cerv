@@ -53,11 +53,10 @@ typedef struct {
 } CervWorkerEntry;
 
 typedef struct {
-  int               alive;
-  pid_t             pid;
-  CervWorkerVtable *vtable;
-  void             *self;
-  int               stop_w_fd;
+  int                  alive;
+  pid_t                pid;
+  CervUserWorkerVtable vtable;
+  int                  stop_w_fd;
 } CervUserWorkerEntry;
 
 typedef struct {

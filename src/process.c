@@ -43,7 +43,7 @@ Process supervise(void *ctx, SuperviseFn callback) {
     close(stop_chan.w_fd);
 
     // stop read end will be passed, so children can be notified about signals
-    callback(ctx, &ready_chan, stop_chan.r_fd);
+    callback(ctx, ready_chan, stop_chan);
     _exit(0);
   }
 
@@ -52,10 +52,14 @@ Process supervise(void *ctx, SuperviseFn callback) {
 
   // block on children to write ready_byte after `init()` hook
   uint8_t ready_byte = 0;
-  chan_recv(ready_chan, &ready_byte, sizeof(ready_byte));
+  if (chan_recv(ready_chan, &ready_byte, sizeof(ready_byte)) == 0) {
+    close(ready_chan.r_fd);
+    close(stop_chan.w_fd);
+    return (Process){.pid = -1, .stop_w_fd = -1};
+  }
 
   // no longer needed
-  chan_close(ready_chan);
+  close(ready_chan.r_fd);
 
   p.pid = pid;
   p.stop_w_fd = stop_chan.w_fd;
