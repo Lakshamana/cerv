@@ -16,12 +16,12 @@ static void spawn_write_42(void *ctx) {
   write(w_fd, &val, 1);
 }
 
-static void supervised_noop(void *ctx, Chan *ready, int stop_fd) {
+static void supervised_noop(void *ctx, Chan ready, Chan stop) {
   (void)ctx;
   uint8_t rdy = 1;
-  chan_send(*ready, &rdy, 1);
+  chan_send(ready, &rdy, 1);
   uint8_t buf;
-  read(stop_fd, &buf, 1); // blocks until parent closes stop_w_fd (EOF)
+  read(stop.r_fd, &buf, 1); // blocks until parent closes stop_w_fd (EOF)
 }
 
 typedef struct {
@@ -29,14 +29,14 @@ typedef struct {
   int after_stop_w_fd;   // child writes here after detecting stop EOF
 } LifecycleCtx;
 
-static void supervised_lifecycle(void *ctx, Chan *ready, int stop_fd) {
+static void supervised_lifecycle(void *ctx, Chan ready, Chan stop) {
   LifecycleCtx *c = ctx;
   uint8_t pre = 1;
   write(c->before_ready_w_fd, &pre, 1);
   uint8_t rdy = 1;
-  chan_send(*ready, &rdy, 1);
+  chan_send(ready, &rdy, 1);
   uint8_t buf;
-  read(stop_fd, &buf, 1); // blocks until EOF
+  read(stop.r_fd, &buf, 1); // blocks until EOF
   uint8_t post = 2;
   write(c->after_stop_w_fd, &post, 1);
 }

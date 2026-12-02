@@ -1,6 +1,7 @@
 #include <stddef.h>
 
 #ifndef CERV_CHAN_H
+#define CERV_CHAN_H
 
 typedef struct {
   int r_fd;

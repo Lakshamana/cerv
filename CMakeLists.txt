@@ -13,6 +13,8 @@ add_library(cerv_core STATIC
   src/response.c
   src/process.c
   src/arena.c
+  src/chan.c
+  src/worker.c
 )
 target_include_directories(cerv_core PUBLIC include)
 target_compile_options(cerv_core PRIVATE -Wall -Wextra -Wpedantic)

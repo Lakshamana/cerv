@@ -1,5 +1,5 @@
-#ifndef DEFS_H
-#define DEFS_H
+#ifndef CERV_DEFS_H
+#define CERV_DEFS_H
 
 // function return codes
 #define CERV_DEF_RET_OK                0
@@ -23,4 +23,4 @@
 #define CERV_DEF_DRAIN_TIMEOUT_MS          30000   // default: 30000ms graceful shutdown wait
 #define CERV_DEF_MAX_PENDING_JOBS          (CERV_DEF_MAX_WORKERS * CERV_DEF_MAX_FIBERS_PER_WORKER)
 
-#endif // !_DEFS_H
+#endif // !_CERV_DEFS_H

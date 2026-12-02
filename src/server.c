@@ -23,7 +23,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define EXITONERROR(msg, result, socket_d)                                     \
+#define CERV_EXITONERROR(msg, result, socket_d)                                     \
   do {                                                                         \
     const char *_m = (msg);                                                    \
     struct addrinfo *_r = (result);                                            \
@@ -46,12 +46,13 @@ typedef struct {
   CervUserWorkerVtable vtable;
 } UserWorkerCtx;
 
+// statics
 static uint64_t now() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
-// statics
+
 static int sig_pipe_w_fd = -1;
 
 static void cerv_worker_cb(void *ctx) {
@@ -479,14 +480,14 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
   socket_d =
       socket(result->ai_family, result->ai_socktype, result->ai_protocol);
   if (socket_d == -1) {
-    EXITONERROR("error allocating socket: %d", result, socket_d);
+    CERV_EXITONERROR("error allocating socket: %d", result, socket_d);
   }
 
   int opt = 1;
   setsockopt(socket_d, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
   if ((bind(socket_d, result->ai_addr, result->ai_addrlen)) != 0) {
-    EXITONERROR("error binding to socket err: %d\n", result, socket_d);
+    CERV_EXITONERROR("error binding to socket err: %d\n", result, socket_d);
   }
 
   if (listen(socket_d, CERV_DEF_MAX_BACKLOG) == -1) {
@@ -511,7 +512,7 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
   // 5. Create the response channel
   s->response_pipe = chan_open();
   if (!is_chan_ok(s->response_pipe)) {
-    EXITONERROR("error opening response chan, err: %d\n", result, socket_d);
+    CERV_EXITONERROR("error opening response chan, err: %d\n", result, socket_d);
   }
 
   // 6. setup self-pipe SIGCHLD
@@ -519,7 +520,7 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
   s->sig_pipe = chan_open();
   chan_set_noblock(s->sig_pipe);
   if (!is_chan_ok(s->sig_pipe)) {
-    EXITONERROR("error opening sig_pipe chan, err: %d\n", result, socket_d);
+    CERV_EXITONERROR("error opening sig_pipe chan, err: %d\n", result, socket_d);
   }
   sig_pipe_w_fd = s->sig_pipe.w_fd;
 
@@ -586,6 +587,7 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
   // TODO: implement teardown flow
   freeaddrinfo(result);
   close(socket_d);
+  supervisor_shm_free(s->s_region);
 
   return CERV_DEF_RET_OK;
 }
@@ -594,8 +596,11 @@ int cerv_run(Cerv *s, CervBootstrapFn bootstrap, CervTeardownFn teardown) {
 /// User-space worker implementation
 ///
 
-// this is the wrapper for user-space worker callback, here we handle user-space
-// specific lifecycle hooks, this will run under user-space workers process
+/* this is the wrapper for user-space worker callback, here we handle user-space
+ * specific lifecycle hooks.
+ *
+ * This function runs under user-space workers process
+ */
 static void user_worker_cb(void *c, Chan ready, Chan stop) {
   UserWorkerCtx *ctx = (UserWorkerCtx *)c;
 

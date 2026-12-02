@@ -1,5 +1,5 @@
-#ifndef SUPERVISOR_H
-#define SUPERVISOR_H
+#ifndef CERV_SUPERVISOR_H
+#define CERV_SUPERVISOR_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -83,4 +83,4 @@ typedef struct {
 } CervSharedRegion;
 
 void supervisor_process_heartbeat(Cerv *s, int worker_index);
-#endif // !SUPERVISOR_H
+#endif // !CERV_SUPERVISOR_H
